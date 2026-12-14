@@ -1,0 +1,342 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NOC console</title>
+<style>
+  :root{
+    --bg:#f5f6f8; --card:#fff; --ink:#1c2430; --muted:#667085; --line:#e2e5ea;
+    --ok:#2f8f6b; --down:#d64545; --planned:#4a7bd0; --partial:#e3a52f; --quiet:#8a4fd1;
+    --decom:#3a3f47; --missing:#cdd2d9; --blip:#f1a3a3; --accent:#1f5eff;
+  }
+  @media (prefers-color-scheme: dark){
+    :root{ --bg:#0f1319; --card:#171c24; --ink:#e7ebf1; --muted:#98a2b3; --line:#2a313c;
+           --missing:#3b424d; --decom:#0b0d10; --blip:#8a3d3d; --accent:#6c9bff; }
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+  header{padding:14px 20px;border-bottom:1px solid var(--line);background:var(--card);display:flex;gap:16px;align-items:baseline;flex-wrap:wrap}
+  header h1{font-size:18px;margin:0}
+  header .sub{color:var(--muted)}
+  header .ref{margin-left:auto;font-variant-numeric:tabular-nums;color:var(--muted)}
+  main{padding:16px 20px;max-width:1400px;margin:0 auto}
+  section{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px 16px;margin-bottom:16px}
+  section h2{font-size:15px;margin:0 0 4px}
+  section .hint{color:var(--muted);margin:0 0 10px}
+  .kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px;margin-bottom:16px}
+  .kpi{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 14px}
+  .kpi .v{font-size:24px;font-weight:650;font-variant-numeric:tabular-nums}
+  .kpi .l{color:var(--muted);font-size:12px;text-transform:uppercase;letter-spacing:.04em}
+  .kpi .s{color:var(--muted);font-size:12px}
+  .chips{display:flex;gap:8px;flex-wrap:wrap;margin:6px 0 10px}
+  .chip{border:1px solid var(--line);background:transparent;color:var(--ink);padding:4px 10px;border-radius:999px;cursor:pointer;font:inherit}
+  .chip[aria-pressed=true]{background:var(--accent);border-color:var(--accent);color:#fff}
+  table{border-collapse:collapse;width:100%}
+  th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+  th{font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.04em;cursor:pointer;white-space:nowrap}
+  tr.inc{cursor:pointer} tr.inc:hover{background:rgba(120,140,180,.12)}
+  .tag{display:inline-block;padding:1px 8px;border-radius:999px;font-size:12px;color:#fff}
+  .tag.un{background:var(--down)} .tag.pl{background:var(--planned)}
+  .mono{font-variant-numeric:tabular-nums;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13px}
+  .controls{display:flex;gap:12px;flex-wrap:wrap;align-items:center;margin-bottom:8px}
+  select,input[type=search]{font:inherit;padding:4px 8px;border:1px solid var(--line);border-radius:6px;background:var(--card);color:var(--ink)}
+  .legend{display:flex;gap:14px;flex-wrap:wrap;margin:6px 0}
+  .legend span{display:inline-flex;align-items:center;gap:6px;color:var(--muted);font-size:12px}
+  .legend i{width:12px;height:12px;border-radius:2px;display:inline-block}
+  .scroll{overflow:auto;max-height:620px;border:1px solid var(--line);border-radius:6px;position:relative}
+  canvas{display:block}
+  #tip{position:fixed;pointer-events:none;background:#111;color:#fff;padding:6px 8px;border-radius:6px;font-size:12px;display:none;z-index:9;max-width:260px}
+  .cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(420px,1fr));gap:12px}
+  .susp{border:1px solid var(--line);border-radius:10px;padding:12px}
+  .susp h3{margin:0 0 2px;font-size:15px}
+  .susp .meta{color:var(--muted);font-size:12px;margin-bottom:6px}
+  .ev{display:grid;grid-template-columns:auto 1fr 1fr;gap:2px 12px;margin-top:8px;font-size:13px}
+  .ev .h{color:var(--muted);font-size:12px}
+  .note{color:var(--muted);font-size:13px}
+  .err{color:var(--down);padding:20px}
+  svg text{fill:var(--muted);font-size:10px}
+</style>
+</head>
+<body>
+<header>
+  <h1>NOC console</h1>
+  <span class="sub" id="feedRange">loading...</span>
+  <span class="ref" id="ref"></span>
+</header>
+<main id="main">
+  <div class="kpis" id="kpis"></div>
+
+  <section>
+    <h2>What broke last night</h2>
+    <p class="hint" id="nightHint"></p>
+    <div class="chips" id="incFilter"></div>
+    <table id="incTable"><thead><tr>
+      <th data-k="id">ID</th><th data-k="site">Site / cells</th><th data-k="start_utc">Start (IST)</th>
+      <th data-k="duration_min">Duration</th><th data-k="planned">Kind</th><th>Detail</th></tr></thead><tbody></tbody></table>
+    <p class="note" id="noWork"></p>
+  </section>
+
+  <section>
+    <h2>Network over time</h2>
+    <p class="hint">Traffic carried per 5 minutes (blue line, GB) and cells with no service (red bars). Aligned with the map below. Hover for values.</p>
+    <div style="overflow:auto"><canvas id="netChart"></canvas></div>
+  </section>
+
+  <section>
+    <h2>Cell map &mdash; every cell over time</h2>
+    <p class="hint">One row per cell, one square per 5-minute interval, time in IST. Click a row for its detail; click an incident above to jump here.</p>
+    <div class="controls">
+      <label>Cluster <select id="fCluster"></select></label>
+      <label>Vendor <select id="fVendor"></select></label>
+      <label><input type="checkbox" id="fProblems"> only cells with something to see</label>
+      <label>Row height <select id="fRow"><option value="auto">auto</option><option value="3">3 px (overview)</option><option value="6">6 px</option><option value="12">12 px (labels)</option></select></label>
+      <input type="search" id="fFind" placeholder="find cell or site, e.g. MH7445">
+    </div>
+    <div class="legend" id="legend"></div>
+    <div class="scroll" id="mapScroll"><canvas id="map"></canvas></div>
+    <p class="note" id="selInfo">No cell selected.</p>
+  </section>
+
+  <section>
+    <h2>Sleeping-cell suspects</h2>
+    <p class="hint" id="sleepMethod"></p>
+    <div class="cards" id="suspects"></div>
+  </section>
+
+  <section>
+    <h2>Data notes</h2>
+    <p class="note" id="dataNotes"></p>
+  </section>
+</main>
+<div id="tip"></div>
+
+<script>
+"use strict";
+const COLORS = {0:"--missing",1:"--ok",2:"--down",3:"--partial",4:"--quiet",5:"--decom",6:"--planned",7:"--blip"};
+const LABELS = {0:"no row (missing)",1:"ok",2:"down - unplanned incident",3:"partly available",4:"sleeping suspect",5:"decommissioned",6:"down - planned window",7:"single red square (not an incident)"};
+const GUTTER = 92, COLW = 2;
+let S, INC, SL, HEAT, TS, rows = [], rowH = 3, selected = null, incFilter = "night";
+
+function h(tag, attrs, ...kids){
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})){
+    if (k === "class") e.className = v; else if (k === "text") e.textContent = v;
+    else if (k.startsWith("on")) e.addEventListener(k.slice(2), v); else e.setAttribute(k, v);
+  }
+  for (const c of kids.flat()) if (c != null) e.append(c.nodeType ? c : document.createTextNode(c));
+  return e;
+}
+const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+const fmt = (n, d = 0) => Number(n).toLocaleString("en-US", {minimumFractionDigits: d, maximumFractionDigits: d});
+const ist = idx => {                       // interval index -> "Mon 08 Dec 14:35"
+  const t = new Date(Date.parse(HEAT.start_utc) + idx * HEAT.step_sec * 1000 + HEAT.ist_offset_min * 60000);
+  const p = n => String(n).padStart(2, "0");
+  return `${p(t.getUTCDate())}/${p(t.getUTCMonth() + 1)} ${p(t.getUTCHours())}:${p(t.getUTCMinutes())}`;
+};
+const istHour = idx => { const t = new Date(Date.parse(HEAT.start_utc) + idx * HEAT.step_sec * 1000 + HEAT.ist_offset_min * 60000); return [t.getUTCHours(), t.getUTCMinutes()]; };
+const idxOf = utc => Math.round((Date.parse(utc) - Date.parse(HEAT.start_utc)) / (HEAT.step_sec * 1000));
+const api = p => fetch("/api/" + p).then(r => { if (!r.ok) throw new Error(p + " -> " + r.status); return r.json(); });
+
+async function init(){
+  try { [S, INC, SL, HEAT, TS] = await Promise.all(["summary","incidents","sleeping","heatmap","timeseries"].map(api)); }
+  catch (e){ document.getElementById("main").prepend(h("div", {class: "err", text: "Could not load data (" + e.message + "). Run: python -m noc.pipeline"})); return; }
+  document.getElementById("ref").textContent = "handover " + S.handover_ref;
+  document.getElementById("feedRange").textContent = `${S.feed.cells} cells · ${fmt(S.feed.intervals)} intervals · ${S.feed.start_utc.replace("T"," ").replace("Z"," UTC")} to ${S.feed.end_utc.replace("T"," ").replace("Z"," UTC")}`;
+  renderKpis(); renderIncidents(); setupMap(); renderNet(); renderSuspects(); renderNotes();
+}
+
+function renderKpis(){
+  const a = S.answers, c = S.counts;
+  const k = [
+    ["Traffic carried", fmt(a.A2_total_traffic_gb, 2) + " GB", "48 h, all cells"],
+    ["Clean readings", fmt(a.A1_clean_readings), `${fmt(c.duplicate_rows_collapsed)} duplicates collapsed, ${fmt(c.missing_readings)} missing`],
+    ["Unplanned incidents", a.A3_unplanned_incidents, `${c.incidents_planned} planned (inside approved windows)`],
+    ["Mean PRB", fmt(a.A4_mean_prb_pct, 2) + " %", "all clean readings"],
+    ["Sleeping suspects", a.A5_sleeping_cells.length, a.A5_sleeping_cells.join(", ")],
+  ];
+  const el = document.getElementById("kpis");
+  for (const [l, v, s] of k) el.append(h("div", {class: "kpi"}, h("div", {class: "l", text: l}), h("div", {class: "v", text: String(v)}), h("div", {class: "s", text: s})));
+}
+
+function renderIncidents(){
+  const ln = S.last_night;
+  document.getElementById("nightHint").textContent = `Last night = the final ${ln.hours} hours of the feed (${ln.from_ist} to ${ln.to_ist} IST). Unplanned incidents are outages that did not fall fully inside an approved maintenance window.`;
+  const chips = document.getElementById("incFilter");
+  const defs = [["night","Last night"],["unplanned","All unplanned"],["planned","Planned"],["all","All"]];
+  chips.replaceChildren(...defs.map(([k, l]) => h("button", {class: "chip", "aria-pressed": String(k === incFilter), onclick: () => { incFilter = k; renderIncidents(); }, text: l})));
+  let list = INC.incidents.slice();
+  if (incFilter === "night") list = list.filter(i => i.last_night);
+  if (incFilter === "unplanned") list = list.filter(i => !i.planned);
+  if (incFilter === "planned") list = list.filter(i => i.planned);
+  list.sort((a, b) => (a.planned - b.planned) || a.start_utc.localeCompare(b.start_utc));
+  const tb = document.querySelector("#incTable tbody");
+  tb.replaceChildren(...list.map(i => h("tr", {class: "inc", onclick: () => jumpTo(i)},
+    h("td", {class: "mono", text: i.id}),
+    h("td", {}, h("b", {text: i.site}), " ", i.n_cells === 3 ? "(whole site)" : `(${i.cells.map(c => "-" + c.split("-")[1]).join(", ")})`, h("div", {class: "note", text: `${i.cluster} · ${i.vendors.join("/")}`})),
+    h("td", {class: "mono", text: `${i.start_ist.slice(5)} → ${i.end_ist.slice(11)}`}),
+    h("td", {class: "mono", text: i.duration_min + " min"}),
+    h("td", {}, h("span", {class: "tag " + (i.planned ? "pl" : "un"), text: i.planned ? "planned" : "unplanned"})),
+    h("td", {class: "note", text: i.planned ? `${i.ticket} · ${i.activity}` : (i.n_cells === 3 ? "all 3 sectors down together: site-level fault" : i.n_cells === 1 ? "single sector" : "2 sectors")}))));
+  if (!list.length) tb.append(h("tr", {}, h("td", {colspan: 6, class: "note", text: "Nothing in this view."})));
+  const nw = INC.approved_windows_without_outage;
+  document.getElementById("noWork").textContent = nw.length
+    ? `Approved windows with no outage seen in the data (approved does not mean the work happened): ${nw.map(w => `${w.ticket} ${w.site} (${w.start_ist.slice(5)}–${w.end_ist.slice(11)} IST)`).join("; ")}.` : "";
+}
+
+/* ---------------------------------------------------------------- map */
+function setupMap(){
+  const clusters = [...new Set(HEAT.cells.map(c => c.cluster))].sort(), vendors = [...new Set(HEAT.cells.map(c => c.vendor))].sort();
+  const fc = document.getElementById("fCluster"), fv = document.getElementById("fVendor");
+  fc.append(h("option", {value: "", text: "all"}), ...clusters.map(c => h("option", {value: c, text: c})));
+  fv.append(h("option", {value: "", text: "all"}), ...vendors.map(c => h("option", {value: c, text: c})));
+  for (const id of ["fCluster","fVendor","fProblems","fRow"]) document.getElementById(id).addEventListener("change", buildRows);
+  document.getElementById("fFind").addEventListener("input", findCell);
+  document.getElementById("legend").append(...Object.keys(LABELS).map(k => h("span", {}, h("i", {style: `background:var(${COLORS[k]})`}), LABELS[k])));
+  const cv = document.getElementById("map");
+  cv.addEventListener("mousemove", mapHover); cv.addEventListener("mouseleave", () => tip(null));
+  cv.addEventListener("click", e => { const p = mapPos(e); if (p && p.r < rows.length) selectCell(rows[p.r]); });
+  buildRows();
+}
+
+function buildRows(){
+  const cl = document.getElementById("fCluster").value, ve = document.getElementById("fVendor").value, pr = document.getElementById("fProblems").checked;
+  rows = HEAT.cells.filter(c => (!cl || c.cluster === cl) && (!ve || c.vendor === ve) && (!pr || /[2-4567]/.test(c.s)));
+  const rv = document.getElementById("fRow").value;
+  rowH = rv === "auto" ? (rows.length <= 90 ? 12 : 3) : Number(rv);
+  drawMap();
+}
+
+function drawMap(){
+  const cv = document.getElementById("map"), n = HEAT.intervals, top = 22;
+  const w = GUTTER + n * COLW, hgt = top + Math.max(rows.length, 1) * rowH;
+  cv.width = w; cv.height = hgt;
+  const ctx = cv.getContext("2d");
+  ctx.fillStyle = css("--card"); ctx.fillRect(0, 0, w, hgt);
+  const pal = {}; for (const k in COLORS) pal[k] = css(COLORS[k]);
+  rows.forEach((c, r) => {
+    const y = top + r * rowH, s = c.s;
+    let runStart = 0;
+    for (let i = 1; i <= n; i++){
+      if (i === n || s.charCodeAt(i) !== s.charCodeAt(runStart)){      // draw runs, not single squares
+        ctx.fillStyle = pal[s[runStart]]; ctx.fillRect(GUTTER + runStart * COLW, y, (i - runStart) * COLW, Math.max(rowH - (rowH >= 6 ? 1 : 0), 1));
+        runStart = i;
+      }
+    }
+    if (rowH >= 10){ ctx.fillStyle = css("--ink"); ctx.font = "10px ui-monospace,monospace"; ctx.fillText(c.id, 4, y + rowH - 3); }
+    else if (r === 0 || rows[r - 1].site !== c.site){ if (rowH >= 3 && (r % 3 === 0)){ ctx.fillStyle = css("--muted"); ctx.font = "9px ui-monospace,monospace"; ctx.fillText(c.site, 4, y + 8); } }
+  });
+  // time axis in IST, plus day boundaries
+  ctx.fillStyle = css("--muted"); ctx.font = "10px system-ui"; ctx.textBaseline = "alphabetic";
+  for (let i = 0; i < n; i++){
+    const [hh, mm] = istHour(i);
+    if (mm === 0 && hh % 3 === 0){
+      const x = GUTTER + i * COLW; ctx.fillText(hh === 0 ? ist(i).slice(0, 5) : String(hh).padStart(2, "0") + "h", x - 8, 14);
+      ctx.fillStyle = hh === 0 ? css("--ink") : css("--line"); ctx.fillRect(x, 18, 1, hgt - 18); ctx.fillStyle = css("--muted");
+    }
+  }
+  if (selected){ const r = rows.findIndex(c => c.id === selected); if (r >= 0){ ctx.strokeStyle = css("--accent"); ctx.lineWidth = 1; ctx.strokeRect(GUTTER - 1, top + r * rowH - 0.5, n * COLW + 1, rowH + 1); } }
+}
+
+function mapPos(e){
+  const cv = document.getElementById("map"), b = cv.getBoundingClientRect();
+  const x = (e.clientX - b.left) * (cv.width / b.width), y = (e.clientY - b.top) * (cv.height / b.height);
+  const r = Math.floor((y - 22) / rowH), i = Math.floor((x - GUTTER) / COLW);
+  return (r >= 0 && i >= 0 && i < HEAT.intervals) ? {r, i} : null;
+}
+function mapHover(e){
+  const p = mapPos(e); if (!p || p.r >= rows.length) return tip(null);
+  const c = rows[p.r]; tip(e, `<b>${c.id}</b> ${c.vendor} ${c.band} MHz · ${c.cluster}<br>${ist(p.i)} IST<br>${LABELS[c.s[p.i]]}`);
+}
+function tip(e, html){
+  const t = document.getElementById("tip"); if (!e){ t.style.display = "none"; return; }
+  t.innerHTML = html; t.style.display = "block"; t.style.left = (e.clientX + 14) + "px"; t.style.top = (e.clientY + 14) + "px";
+}
+function findCell(e){
+  const q = e.target.value.trim().toUpperCase(); if (!q) return;
+  const r = rows.findIndex(c => c.id.includes(q) || c.site.includes(q));
+  if (r >= 0){ const sc = document.getElementById("mapScroll"); sc.scrollTop = Math.max(0, 22 + r * rowH - 40); }
+}
+function selectCell(c){
+  selected = c.id; drawMap();
+  api("cells/" + c.id).then(d => {
+    const parts = [`${c.id} (${c.vendor}, ${c.band} MHz, ${c.cluster}).`];
+    parts.push(d.incidents.length ? "Incidents: " + d.incidents.map(i => `${i.id} ${i.start_ist.slice(5)}–${i.end_ist.slice(11)} IST (${i.planned ? "planned" : "unplanned"})`).join("; ") + "." : "No incidents.");
+    if (d.sleeping) parts.push(`Sleeping suspect: quiet ${d.sleeping.quiet_from_ist.slice(5)}–${d.sleeping.quiet_to_ist.slice(11)} IST.`);
+    document.getElementById("selInfo").textContent = parts.join(" ");
+  });
+}
+function jumpTo(i){
+  document.getElementById("fCluster").value = ""; document.getElementById("fVendor").value = ""; document.getElementById("fProblems").checked = true; document.getElementById("fRow").value = "12";
+  buildRows();
+  const r = rows.findIndex(c => c.site === i.site); selected = i.cells[0]; drawMap();
+  const sec = document.getElementById("map").closest("section"); sec.scrollIntoView({behavior: "smooth", block: "start"});
+  const sc = document.getElementById("mapScroll"); sc.scrollTop = Math.max(0, 22 + r * rowH - 30);
+  sc.scrollLeft = Math.max(0, GUTTER + idxOf(i.start_utc) * COLW - 200);
+}
+
+/* ---------------------------------------------------------- network chart */
+function renderNet(){
+  const cv = document.getElementById("netChart"), n = TS.traffic_gb.length, H = 150, top = 8, bot = 18;
+  cv.width = GUTTER + n * COLW; cv.height = H;
+  const ctx = cv.getContext("2d"), maxG = Math.max(...TS.traffic_gb) * 1.05, maxD = Math.max(...TS.down_cells, 1);
+  ctx.fillStyle = css("--card"); ctx.fillRect(0, 0, cv.width, H);
+  const y = g => top + (H - top - bot) * (1 - g / maxG);
+  ctx.fillStyle = css("--down");
+  TS.down_cells.forEach((d, i) => { if (d) { const bh = (H - top - bot) * 0.45 * d / maxD; ctx.fillRect(GUTTER + i * COLW, H - bot - bh, COLW, bh); } });
+  ctx.strokeStyle = css("--accent"); ctx.lineWidth = 1.5; ctx.beginPath();
+  TS.traffic_gb.forEach((g, i) => { const x = GUTTER + i * COLW + 1; i ? ctx.lineTo(x, y(g)) : ctx.moveTo(x, y(g)); }); ctx.stroke();
+  ctx.fillStyle = css("--muted"); ctx.font = "10px system-ui";
+  ctx.fillText(fmt(maxG / 1.05, 0) + " GB", 4, top + 8); ctx.fillText("0", 4, H - bot);
+  ctx.fillText("max " + maxD + " cells down", 4, H - 4);
+  for (let i = 0; i < n; i++){ const [hh, mm] = istHour(i); if (mm === 0 && hh % 3 === 0){ ctx.fillRect(GUTTER + i * COLW, H - bot, 1, 4); ctx.fillText(hh === 0 ? ist(i).slice(0, 5) : String(hh).padStart(2, "0") + "h", GUTTER + i * COLW - 8, H - 4); } }
+  cv.onmousemove = e => { const b = cv.getBoundingClientRect(), i = Math.floor(((e.clientX - b.left) * (cv.width / b.width) - GUTTER) / COLW);
+    if (i < 0 || i >= n) return tip(null); tip(e, `${ist(i)} IST<br>${fmt(TS.traffic_gb[i], 1)} GB carried<br>${TS.down_cells[i]} cells down · ${TS.missing_cells[i]} rows missing<br>drop rate ${TS.drop_call_rate_pct[i]}%`); };
+  cv.onmouseleave = () => tip(null);
+}
+
+/* ------------------------------------------------------- sleeping cells */
+function spark(s){
+  const W = 400, Hh = 84, n = s.day1_mb.length, mx = Math.max(...s.day1_mb, ...s.day2_mb, 1);
+  const X = i => 4 + (W - 8) * i / (n - 1), Y = v => Hh - 14 - (Hh - 22) * v / mx;
+  const path = a => a.map((v, i) => (i ? "L" : "M") + X(i).toFixed(1) + " " + Y(v).toFixed(1)).join("");
+  const ns = "http://www.w3.org/2000/svg", svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("viewBox", `0 0 ${W} ${Hh}`); svg.setAttribute("width", "100%");
+  const add = (tag, at, txt) => { const e = document.createElementNS(ns, tag); for (const k in at) e.setAttribute(k, at[k]); if (txt) e.textContent = txt; svg.append(e); };
+  add("rect", {x: X(s.window[0]), y: 2, width: X(s.window[1]) - X(s.window[0]), height: Hh - 16, fill: css("--quiet"), opacity: .13});
+  add("path", {d: path(s.day1_mb), fill: "none", stroke: css("--muted"), "stroke-width": 1.3, opacity: .8});
+  add("path", {d: path(s.day2_mb), fill: "none", stroke: css("--quiet"), "stroke-width": 1.6});
+  [0, 6, 12, 18].forEach(hu => add("text", {x: X(hu * 12) - 5, y: Hh - 2}, String(hu).padStart(2, "0") + " UTC"));
+  return svg;
+}
+function renderSuspects(){
+  document.getElementById("sleepMethod").textContent = SL.method.replace("{min}", S.config.sleep_min_intervals) + `  ${SL.normally_quiet_cells_not_flagged} cells were quiet at the same time on both days and were correctly not flagged.`;
+  const el = document.getElementById("suspects");
+  el.replaceChildren(...SL.suspects.map(s => {
+    const e = s.evidence, row = (l, a, b, u) => [h("div", {class: "h", text: l}), h("div", {class: "mono", text: a == null ? "-" : a + u}), h("div", {class: "mono", text: b + u})];
+    return h("div", {class: "susp"},
+      h("h3", {text: s.cell_id}),
+      h("div", {class: "meta", text: `${s.vendor} · ${s.band_mhz} MHz · ${s.cluster} · quiet ${s.quiet_from_ist.slice(5)} → ${s.quiet_to_ist.slice(11)} IST (${s.hours} h, ${s.flagged_intervals} intervals)`}),
+      spark(s.series),
+      h("div", {class: "note", text: "grey = day 1, purple = day 2 (MB per 5 min); shaded = suspect window, same slots on both days"}),
+      h("div", {class: "ev"}, h("div", {}), h("div", {class: "h", text: "same window yesterday"}), h("div", {class: "h", text: "that window today"}),
+        row("traffic / 5 min", e.traffic_mb_per_interval_yesterday, e.traffic_mb_per_interval_today, " MB"),
+        row("connected users", e.connected_users_yesterday, e.connected_users_today, ""),
+        row("PRB", e.prb_pct_yesterday, e.prb_pct_today, " %"),
+        row("avail_sec > 0", null, s.available_pct_in_window, " % of rows")));
+  }));
+  if (!SL.suspects.length) el.append(h("p", {class: "note", text: "No suspects."}));
+}
+
+function renderNotes(){
+  const p = S.prb_scale_check, ratio = S.prb_ratio_vendors_applied.join(", ");
+  document.getElementById("dataNotes").textContent =
+    `Data dictionary correction: the dictionary says BRAVO sends PRB as a 0-1 ratio. In the data it is ${ratio}: ` +
+    Object.entries(p).map(([v, x]) => `${v} raw max ${x.raw_max}`).join(", ") + `. ${ratio} values are multiplied by 100 before averaging. ` +
+    `Counter restarts seen: ${S.counts.counter_restarts}. Rows breaking the 2-hour lateness rule: ${S.counts.late_rule_violations}. ` +
+    `Pipeline speed on this run: ${fmt(S.perf.rows_per_sec)} rows/s with ${S.perf.workers} worker(s).`;
+}
+init();
+</script>
+</body>
+</html>
