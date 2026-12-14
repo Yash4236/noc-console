@@ -1,0 +1,8 @@
+# the assessment data is personal to you: do not commit it
+data/
+*.csv
+out/
+out*/
+__pycache__/
+*.pyc
+node_modules/
