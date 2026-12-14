@@ -4,6 +4,7 @@ import os
 import tempfile
 import unittest
 
+from noc import config as C
 from noc.core import Shard, ts_to_slot
 from noc.report import build_outputs
 
@@ -86,6 +87,28 @@ class TestRules(unittest.TestCase):
         lines = [row(1, 0, "S1-1", 10), row(2, 40, "S1-1", 20), row(3, 1, "S1-1", 15)]  # slot 1 arrives 40 slots late
         sh = run(lines)
         self.assertEqual(sh.late_violations, 1)
+
+    def test_seeded_late_row_uses_r1_without_advancing_watermark(self):
+        sh = Shard(CELLS)
+        sh.feed_late([row(3, 0, "S1-1", 900)])
+        sh.feed([row(1, 0, "S1-1", 800), row(2, 1, "S1-1", 1000), row(4, 30, "S1-1", 1200)])
+        sh.flush()
+        self.assertEqual(sh.clean, 3)
+        self.assertEqual(sh.dup_seen, 1)
+        self.assertEqual(sh.late_violations, 0)
+        self.assertEqual(sh.total_vol, 300)
+
+    def test_r5_incident_threshold_can_be_raised_to_three(self):
+        two_down = Shard(CELLS, {"incident_min": 3})
+        two_down.feed([row(1, 0, "S1-1", avail=0), row(2, 1, "S1-1", avail=0)])
+        two_down.flush()
+        self.assertEqual(two_down.merged_incidents(), [])
+
+        three_down = Shard(CELLS, {"incident_min": 3})
+        three_down.feed([row(1, 0, "S1-1", avail=0), row(2, 1, "S1-1", avail=0),
+                         row(3, 2, "S1-1", avail=0)])
+        three_down.flush()
+        self.assertEqual(len(three_down.merged_incidents()), 1)
 
     def test_r6_planned_only_when_fully_inside_window(self):
         from datetime import datetime, timedelta

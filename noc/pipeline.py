@@ -17,6 +17,9 @@ from . import config as C
 from .core import Shard
 from .report import build_outputs, print_answers
 
+KPI_HEADER = ["ingest_seq", "ts", "cell_id", "dl_bytes_total", "prb_util", "rrc_conn", "drop_calls",
+              "call_attempts", "avail_sec"]
+
 
 def read_cells(path):
     with open(path, newline="") as f:
@@ -35,8 +38,9 @@ def assign_workers(cells, n):
     return {c["cell_id"]: site_w[c["site_id"]] for c in cells}
 
 
-def worker_main(idx, cell_rows, cfg, in_q, out_q):
+def worker_main(idx, cell_rows, cfg, late_lines, in_q, out_q):
     shard = Shard(cell_rows, cfg)
+    shard.feed_late(late_lines)
     while True:
         batch = in_q.get()
         if batch is None:
@@ -46,29 +50,41 @@ def worker_main(idx, cell_rows, cfg, in_q, out_q):
     out_q.put((idx, shard.result()))
 
 
-def stream_file(path, cells, cfg, n_workers, batch_size=2000, progress=False):
+def stream_file(path, cells, cfg, n_workers, batch_size=2000, progress=False, late_path=None):
     """Returns (list_of_shard_results, rows_read, elapsed_seconds)."""
     cell_w = assign_workers(cells, n_workers)
     per_worker = [[] for _ in range(n_workers)]
     for c in cells:
         per_worker[cell_w[c["cell_id"]]].append((c["cell_id"], c["site_id"], c["vendor"]))
 
+    late_by_worker = [[] for _ in range(n_workers)]
+    late_rows = 0
+    if late_path:
+        with open(late_path, "r", newline="") as f:
+            header = f.readline().strip().split(",")
+            if header != KPI_HEADER:
+                raise SystemExit(f"unexpected late-feed header: {header}")
+            for line in f:
+                fields = line.split(",", 3)
+                w = cell_w.get(fields[2], 0) if len(fields) > 2 else 0
+                late_by_worker[w].append(line)
+                late_rows += 1
+
     ctx = mp.get_context()
     in_qs = [ctx.Queue(maxsize=16) for _ in range(n_workers)]
     out_q = ctx.Queue()
-    procs = [ctx.Process(target=worker_main, args=(i, per_worker[i], cfg, in_qs[i], out_q), daemon=True)
+    procs = [ctx.Process(target=worker_main, args=(i, per_worker[i], cfg, late_by_worker[i], in_qs[i], out_q), daemon=True)
              for i in range(n_workers)]
     for p in procs:
         p.start()
 
     t0 = time.perf_counter()
-    rows = 0
+    rows = late_rows
     bufs = [[] for _ in range(n_workers)]
     f = sys.stdin if path == "-" else open(path, "r", newline="")
     try:
         header = f.readline().strip().split(",")
-        want = ["ingest_seq", "ts", "cell_id", "dl_bytes_total", "prb_util", "rrc_conn", "drop_calls", "call_attempts", "avail_sec"]
-        if header != want:
+        if header != KPI_HEADER:
             raise SystemExit(f"unexpected header: {header}")
         get_w = cell_w.get
         for line in f:                      # one line at a time: the file is never loaded
@@ -102,6 +118,7 @@ def stream_file(path, cells, cfg, n_workers, batch_size=2000, progress=False):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--kpi", default="data/kpi_5min.csv", help="feed file, or - for stdin")
+    ap.add_argument("--late", help="supplemental late rows to apply before processing the main feed")
     ap.add_argument("--cells", default="data/cells.csv")
     ap.add_argument("--maintenance", default="data/maintenance.csv")
     ap.add_argument("--out", default="out")
@@ -116,7 +133,7 @@ def main(argv=None):
     cells = read_cells(a.cells)
     maint = read_maintenance(a.maintenance)
     cfg = {"start": a.start, "incident_min": a.incident_min, "sleep_min": a.sleep_min}
-    results, rows, elapsed = stream_file(a.kpi, cells, cfg, a.workers, a.batch, a.progress)
+    results, rows, elapsed = stream_file(a.kpi, cells, cfg, a.workers, a.batch, a.progress, late_path=a.late)
     perf = {"workers": a.workers, "rows": rows, "seconds": round(elapsed, 3), "rows_per_sec": round(rows / elapsed)}
     summary = build_outputs(results, cells, maint, cfg, perf, a.out)
     print_answers(summary)

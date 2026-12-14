@@ -99,6 +99,14 @@ class Shard:
             self.feed_line(line)
 
     def feed_line(self, line):
+        self._feed_line(line, advance=True)
+
+    def feed_late(self, lines):
+        """Seed supplemental rows without advancing the normal-feed watermark."""
+        for line in lines:
+            self._feed_line(line, advance=False)
+
+    def _feed_line(self, line, advance):
         self.rows_read += 1
         p = line.rstrip("\r\n").split(",")
         if len(p) != 9:
@@ -130,7 +138,7 @@ class Shard:
             self.dup_seen += 1
             if seq > cur[0]:
                 cell.pending[slot] = row
-        if self.max_slot is None or slot > self.max_slot:
+        if advance and (self.max_slot is None or slot > self.max_slot):
             self.max_slot = slot
             self._advance(slot - C.LATE_SLOTS)
 

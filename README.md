@@ -13,8 +13,11 @@ Python standard library only: no `pip install`, no database, no login.
 # 1. put the three files you downloaded into ./data  (they are git-ignored on purpose)
 mkdir -p data && cp ~/Downloads/{kpi_5min,cells,maintenance}.csv data/
 
-# 2. run the pipeline (streams the file with 4 worker processes, writes ./out/*.json and prints the answers)
+# 2. run the original feed (streams it with 4 worker processes, writes ./out/*.json and prints the answers)
 python3 -m noc.pipeline --workers 4
+
+# After the change request, include its late rows and raise the incident threshold:
+python3 -m noc.pipeline --workers 4 --late data/kpi_late.csv --incident-min 3
 
 # 3. open the console (builds ./out first if it is missing)
 python3 -m noc.server            # then open http://127.0.0.1:8000
@@ -23,7 +26,7 @@ python3 -m noc.server            # then open http://127.0.0.1:8000
 Other commands:
 
 ```bash
-python3 -m unittest discover -s tests -v           # 11 rule tests on tiny synthetic feeds
+python3 -m unittest discover -s tests -v           # 13 rule tests on tiny synthetic feeds
 python3 tests/reference.py data out/summary.json   # independent in-memory re-implementation, compares A1-A4
 python3 -m noc.bench --workers 1 4 --repeat 3      # rows/second
 python3 -m noc.pipeline --help                     # e.g. --incident-min 3, --sleep-min 24, --kpi - (read stdin)
@@ -40,8 +43,8 @@ Tested with Python 3.12. It only uses the standard library, so any recent Python
 | A3 | Unplanned incidents (R4-R6) | **23** (29 incidents in total, 6 planned) |
 | A4 | Mean PRB, % (R7) | **42.13** |
 | A5 | Sleeping cells | **MH2228-1, MH2643-1, MH2643-3, MH3141-2, MH6351-1, MH7445-2** |
-| A6 | Traffic after the change request, GB | *(fill in after the change request)* |
-| A7 | Unplanned incidents after the change request | *(fill in after the change request)* |
+| A6 | Traffic after the change request, GB | **74,510.29** |
+| A7 | Unplanned incidents after the change request | **19** |
 
 Two independent implementations agree on A1-A4: the streaming pipeline and `tests/reference.py` (a simple
 in-memory version written separately). The pipeline gives identical output with 1 and 4 workers.
@@ -76,12 +79,14 @@ kpi_5min.csv --(one line at a time)--> reader --route by site--> worker 1..N -->
 * **Late and duplicate rows (R1, R2).** A worker buffers an interval until it is more than 2 hours older than the newest
   interval it has seen. By R2 nothing more can arrive for it, so it is then finalised in time order. Memory is
   therefore about 2 hours of rows, not the file. A duplicate keeps the row with the highest `ingest_seq`.
-  A row that arrives after its interval was finalised would break R2; it is counted (`late_rule_violations`, 0 in this data).
+  Supplemental rows supplied with `--late` are seeded before the main feed advances the watermark, so a late replacement
+  still competes under R1. Unexpected rows that arrive after finalisation are counted (`late_rule_violations`, 0 here).
 * **Traffic (R3).** In time order per cell: first reading counts 0; if the counter went up, volume is the difference;
   if it went down the cell restarted and volume is the reading. The difference is against the *previous reading in time*,
   also when rows in between are missing. 86 restarts in this data. 1 GB = 1,000,000,000 bytes.
 * **Incidents (R4-R6).** Down means `avail_sec == 0` only; a missing row is not down and also breaks a run of down intervals.
-  2+ down intervals in a row is an incident. Incidents on one site that overlap in time become one (intervals are half-open,
+  The original threshold was 2+ consecutive down intervals; the change request raises it to 3 (`--incident-min 3`).
+  Incidents on one site that overlap in time become one (intervals are half-open,
   so merely touching does not merge; it makes no difference to the result here). An incident is *planned* only if it lies fully
   inside a maintenance window of its site; windows are converted from IST to UTC (minus 5:30).
   8 lone red squares are not incidents; they are drawn lighter on the map.
